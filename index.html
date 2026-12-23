@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#142033">
+  <title>SmartHome 현재 위치 설정</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 24px 16px; background: #101827; color: #f4f7fb;
+      font-family: system-ui, -apple-system, "Malgun Gothic", sans-serif; }
+    main { max-width: 520px; margin: 0 auto; }
+    .panel { background: #1b2940; border: 1px solid #34445f; border-radius: 18px; padding: 22px; }
+    h1 { margin: 0 0 8px; font-size: 24px; }
+    .sub { color: #b9c6d8; line-height: 1.55; margin: 0 0 22px; }
+    button { width: 100%; border: 0; border-radius: 12px; padding: 16px; margin-top: 10px;
+      font-size: 17px; font-weight: 700; cursor: pointer; background: #35c58a; color: #08251b; }
+    button:disabled { opacity: .55; cursor: wait; }
+    .result { margin-top: 18px; padding: 16px; border-radius: 12px; background: #111c2d; }
+    .label { color: #a9bad0; font-size: 13px; margin-bottom: 5px; }
+    .value { font-size: 19px; font-weight: 700; overflow-wrap: anywhere; }
+    #coords { font-size: 14px; font-weight: 500; color: #d5deea; line-height: 1.6; }
+    #status { min-height: 24px; margin-top: 14px; color: #ffdb83; line-height: 1.5; }
+    .note { color: #a9bad0; font-size: 12px; line-height: 1.55; margin-top: 18px; }
+    a { color: #8bc8ff; }
+  </style>
+</head>
+<body>
+<main>
+  <section class="panel">
+    <h1>현재 위치 설정</h1>
+    <p class="sub">스마트폰의 위치 정보를 사용해 현재 지역을 확인합니다.<br>아래 버튼을 누른 뒤 위치 권한을 허용해 주세요.</p>
+    <button id="locate">현재 위치 확인</button>
+    <div class="result">
+      <div class="label">확인된 지역</div>
+      <div class="value" id="region">아직 확인하지 않았습니다.</div>
+      <div class="label" style="margin-top:16px">GPS 좌표</div>
+      <div id="coords">-</div>
+    </div>
+    <div id="status" role="status" aria-live="polite">위치 확인 버튼을 눌러 시작하세요.</div>
+    <p class="note">위치 정보는 버튼을 누른 뒤 브라우저 권한을 허용한 경우에만 확인합니다. 이 시험 페이지는 위치 확인과 지역명 표시만 합니다. ESP32로 전송하는 기능은 다음 단계에서 추가합니다.<br><br>지역명 변환: BigDataCloud 무료 클라이언트 역지오코딩 서비스. <a href="https://www.bigdatacloud.com/docs/article/fair-use-policy-for-free-client-side-reverse-geocoding-api" target="_blank" rel="noopener">이용 정책</a></p>
+  </section>
+</main>
+<script>
+const locateButton = document.getElementById('locate');
+const regionEl = document.getElementById('region');
+const coordsEl = document.getElementById('coords');
+const statusEl = document.getElementById('status');
+
+function compactRegion(data) {
+  const province = data.principalSubdivision || '';
+  const city = data.city || '';
+  const locality = data.locality || '';
+  const parts = [];
+  for (const part of [province, city, locality]) {
+    const cleaned = String(part).trim();
+    if (cleaned && !parts.includes(cleaned) && !parts.some(p => p.includes(cleaned))) parts.push(cleaned);
+  }
+  // 한국 주소는 도/광역시 + 시/군 + 구/읍/면 수준으로 간결하게 표시
+  let text = parts.join(' ');
+  text = text.replaceAll('특별자치도', '도').replaceAll('특별자치시', '시')
+             .replaceAll('광역시', '시').replaceAll('특별시', '시');
+  return text || data.locality || data.city || '지역명을 확인하지 못했습니다.';
+}
+
+function showError(error) {
+  const messages = {
+    1: '위치 권한이 거부되었습니다. 브라우저 사이트 설정에서 위치 권한을 허용해 주세요.',
+    2: '현재 위치를 확인할 수 없습니다. GPS와 휴대전화 위치 서비스를 확인해 주세요.',
+    3: '위치 확인 시간이 초과되었습니다. 잠시 후 다시 시도해 주세요.'
+  };
+  statusEl.textContent = messages[error.code] || '위치 확인 중 오류가 발생했습니다.';
+}
+
+locateButton.addEventListener('click', () => {
+  if (!('geolocation' in navigator)) {
+    statusEl.textContent = '이 브라우저에서는 위치 기능을 사용할 수 없습니다.';
+    return;
+  }
+  locateButton.disabled = true;
+  statusEl.textContent = '스마트폰의 현재 위치를 확인하고 있습니다…';
+  regionEl.textContent = '확인 중…';
+  coordsEl.textContent = '-';
+
+  navigator.geolocation.getCurrentPosition(async position => {
+    const lat = position.coords.latitude;
+    const lon = position.coords.longitude;
+    const accuracy = Math.round(position.coords.accuracy);
+    coordsEl.textContent = `위도: ${lat.toFixed(6)} / 경도: ${lon.toFixed(6)}\n정확도: 약 ${accuracy}m`;
+    statusEl.textContent = '좌표 확인 완료. 지역명을 가져오는 중입니다…';
+    try {
+      const url = `https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${encodeURIComponent(lat)}&longitude=${encodeURIComponent(lon)}&localityLanguage=ko`;
+      const response = await fetch(url);
+      if (!response.ok) throw new Error(`지역명 조회 오류 (${response.status})`);
+      const data = await response.json();
+      regionEl.textContent = compactRegion(data);
+      statusEl.textContent = '현재 위치와 지역명을 확인했습니다. 다음 단계에서 ESP32 전송을 연결합니다.';
+    } catch (err) {
+      regionEl.textContent = '지역명 조회 실패';
+      statusEl.textContent = `${err.message}. GPS 좌표는 확인되었으므로 인터넷 연결을 확인한 뒤 다시 시도해 주세요.`;
+    } finally {
+      locateButton.disabled = false;
+    }
+  }, error => {
+    showError(error);
+    locateButton.disabled = false;
+  }, { enableHighAccuracy: true, timeout: 20000, maximumAge: 60000 });
+});
+</script>
+</body>
+</html>
